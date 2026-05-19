@@ -60,10 +60,16 @@ The main SDK entry point with static methods.
 ```dart
 class Xybrid {
   // Initialization
-  static Future<void> init();
+  static Future<void> init({
+    String? apiKey,
+    String? gatewayUrl,
+    String? ingestUrl,
+    String? resourceTelemetry,
+  });
 
-  // API Key Management
+  // Runtime configuration
   static void setApiKey(String apiKey);
+  static void setGatewayUrl(String gatewayUrl);
 
   // Model Loading (returns XybridModelLoader)
   static XybridModelLoader model({
@@ -121,6 +127,7 @@ impl Xybrid {
 |--------|------|------|--------|-------|----|
 | `init()` | — | ✅ | ✅ | — | ✅ |
 | `setApiKey()` | — | ✅ | — | — | — |
+| `setGatewayUrl()` | — | ✅ | — | — | — |
 | `model()` | ✅ | ✅ | — | — | ✅ |
 | `pipeline()` | ✅ | ✅ | — | — | — |
 | `isModelCached()` | — | ✅ | — | — | — |
@@ -346,6 +353,11 @@ class XybridModel {
     required Envelope envelope,
     GenerationConfig? config,
   });
+  Stream<StreamToken> runStreamingWithFallback({
+    required Envelope envelope,
+    required RunOptions options,
+    GenerationConfig? config,
+  });
   Stream<StreamToken> runStreamingWithContext({
     required Envelope envelope,
     required ConversationContext context,
@@ -434,6 +446,7 @@ impl XybridModel {
 | `runWithContextOptions()` / `run_with_context_options()` | ✅ | planned | planned | planned | planned |
 | `runStreaming()` / `run_streaming()` | ✅ | ✅ | — | — | ✅ |
 | `runStreamingWithOptions()` / `run_streaming_with_options()` | ✅ | planned | planned | planned | planned |
+| `runStreamingWithFallback()` / `run_streaming_with_fallback()` | ✅ | ✅ | planned | planned | planned |
 | `runStreamingWithContext()` / `run_streaming_with_context()` | ✅ | ✅ | — | — | ✅ |
 | `runStreamingWithContextOptions()` / `run_streaming_with_context_options()` | ✅ | planned | planned | planned | planned |
 | `supportsTokenStreaming()` / `supports_token_streaming()` | ✅ | ✅ | — | — | ✅ |
@@ -518,6 +531,13 @@ impl Xybrid {
         envelope: &Envelope,
         options: &RunOptions,
     ) -> PipelineResult<PipelineExecutionResult>;
+
+    pub fn run_pipeline_streaming_with_options<F>(
+        yaml: &str,
+        envelope: &Envelope,
+        options: &RunOptions,
+        on_token: F,
+    ) -> PipelineResult<PipelineExecutionResult>;
 }
 ```
 
@@ -535,6 +555,7 @@ impl Xybrid {
 | `load()` | ✅ | — | — | — |
 | `run()` | ✅ | — | — | — |
 | `runWithOptions()` / `run_with_options()` | Rust ✅ | planned | planned | planned |
+| `runPipelineStreamingWithOptions()` / `run_pipeline_streaming_with_options()` | Rust ✅ | planned | planned | planned |
 
 > **Note**: The Dart SDK currently uses a single `XybridPipeline` class (no separate `PipelineRef`).
 > The Kotlin spec shows the two-step `PipelineRef` → `Pipeline` pattern which is the target design.
@@ -549,6 +570,10 @@ Universal input/output container.
 are passed through to pipeline stages that understand them. Stages that don't need these params
 simply ignore them. This allows a single envelope type to flow through multi-stage pipelines
 (e.g., ASR → LLM → TTS) without type changes.
+
+Image envelopes carry raw bytes plus a `format` tag (`"png" | "jpeg" | "webp"`); preprocessing
+pipelines decode and resize them. Multi-part user messages combine a text prompt with one or
+more image envelopes for vision-language models — see `Envelope.userMessage` below.
 
 ### Dart
 
@@ -566,6 +591,16 @@ class XybridEnvelope {
     int channels = 1,
   });
   factory XybridEnvelope.embedding(List<double> embedding);
+
+  // Vision (planned)
+  factory XybridEnvelope.image(
+    List<int> imageBytes,
+    String format,        // "png" | "jpeg" | "webp"
+  );
+  factory XybridEnvelope.userMessage(
+    String text, {
+    List<XybridEnvelope> images = const [],
+  });
 
   // Role support (for conversational context)
   factory XybridEnvelope.textWithRole(String text, MessageRole role);
@@ -589,6 +624,16 @@ sealed class XybridEnvelope {
   ) : XybridEnvelope()
   data class Embedding(val embedding: FloatArray) : XybridEnvelope()
 
+  // Vision (planned)
+  data class Image(
+    val imageBytes: ByteArray,
+    val format: String,          // "png" | "jpeg" | "webp"
+  ) : XybridEnvelope()
+  data class UserMessage(
+    val text: String,
+    val images: List<XybridEnvelope> = emptyList(),
+  ) : XybridEnvelope()
+
   companion object {
     fun text(
       text: String,
@@ -601,6 +646,16 @@ sealed class XybridEnvelope {
       channels: Int = 1
     ): XybridEnvelope = Audio(audioBytes, sampleRate, channels)
     fun embedding(embedding: FloatArray): XybridEnvelope = Embedding(embedding)
+
+    // Vision (planned)
+    fun image(
+      imageBytes: ByteArray,
+      format: String,
+    ): XybridEnvelope = Image(imageBytes, format)
+    fun userMessage(
+      text: String,
+      images: List<XybridEnvelope> = emptyList(),
+    ): XybridEnvelope = UserMessage(text, images)
   }
 }
 ```
@@ -615,6 +670,10 @@ sealed class XybridEnvelope {
 | `embedding()` | ✅ | ✅ | ✅ | — |
 | `textWithRole()` | ✅ | — | — | ✅ |
 | `withRole()` | ✅ | — | — | — |
+| `image()` | 📋 | 📋 | 📋 | 📋 |
+| `userMessage()` | 📋 | 📋 | 📋 | 📋 |
+
+Legend: ✅ implemented · 📋 planned · — not applicable for this binding.
 
 ---
 
@@ -787,6 +846,89 @@ public sealed class InferenceResult : IDisposable
 public enum OutputType { Text, Audio, Embedding, Unknown }
 ```
 
+### InferenceMetrics
+
+Typed inference metrics surfaced on every `XybridResult`. LLM-specific fields
+(`ttftMs`, `tokensPerSecond`, `prefillTps`, `decodeTps`, `tokensOut`) are
+`null` when the model is ASR/TTS/embedding. `stageLatenciesMs` is empty for
+`model.run()` and populated for `pipeline.run()`.
+
+Population is best-effort: fields are parsed from the `Envelope.metadata`
+string map written by `runtime_adapter::llm` and `execution::executor`.
+Local LLM runs populate the LLM scalars; **cloud LLM runs currently surface
+only `totalMs`** (the cloud adapter writes `backend` to envelope metadata
+but not per-run scalars — those ride on span metadata today). Unparseable
+values become `null`. Input-token counts (`promptTokens` / `tokensIn`) are
+not on this surface yet — they exist as span metadata only and will be
+added once an adapter writes the key to the envelope.
+
+```dart
+class XybridInferenceMetrics {
+  final int totalMs;
+  final int? ttftMs;
+  final double? tokensPerSecond;
+  final double? prefillTps;
+  final double? decodeTps;
+  final int? tokensOut;
+  final List<XybridStageLatency> stageLatenciesMs;
+}
+
+class XybridStageLatency {
+  final String stageId;
+  final int latencyMs;
+}
+```
+
+```kotlin
+data class XybridInferenceMetrics(
+  val totalMs: Int,
+  val ttftMs: Int?,
+  val tokensPerSecond: Double?,
+  val prefillTps: Double?,
+  val decodeTps: Double?,
+  val tokensOut: Int?,
+  val stageLatenciesMs: List<XybridStageLatency>
+)
+
+data class XybridStageLatency(val stageId: String, val latencyMs: Int)
+```
+
+```swift
+public struct XybridInferenceMetrics {
+  public let totalMs: Int
+  public let ttftMs: Int?
+  public let tokensPerSecond: Double?
+  public let prefillTps: Double?
+  public let decodeTps: Double?
+  public let tokensOut: Int?
+  public let stageLatenciesMs: [XybridStageLatency]
+}
+
+public struct XybridStageLatency {
+  public let stageId: String
+  public let latencyMs: Int
+}
+```
+
+```csharp
+public sealed class InferenceMetrics
+{
+  public uint TotalMs { get; }
+  public uint? TtftMs { get; }
+  public float? TokensPerSecond { get; }
+  public float? PrefillTps { get; }
+  public float? DecodeTps { get; }
+  public uint? TokensOut { get; }
+  public IReadOnlyList<StageLatency> StageLatenciesMs { get; }
+}
+
+public sealed class StageLatency
+{
+  public string StageId { get; }
+  public uint LatencyMs { get; }
+}
+```
+
 ### Implementation Status
 
 | Property | Dart | Kotlin | Swift | C# |
@@ -801,6 +943,10 @@ public enum OutputType { Text, Audio, Embedding, Unknown }
 | `modelId` | — | — | — | ✅ |
 | `isFailure` | ✅ | ✅ | ✅ | ✅ |
 | `audioAsWav()` | ✅ | — | — | — |
+| `metrics` | ✅ | ✅ | ✅ | — |
+| `metrics.ttftMs` | ✅ | ✅ | ✅ | — |
+| `metrics.tokensPerSecond` | ✅ | ✅ | ✅ | — |
+| `metrics.stageLatenciesMs` | ✅ | ✅ | ✅ | — |
 
 ---
 
@@ -824,6 +970,13 @@ class ConversationContext {
   fun push(message: Envelope)
 }
 ```
+
+**Multi-turn vision** (planned): when a user message contains images
+(built via `Envelope.userMessage(text, images: [...])`), the image-bearing envelope
+stays attached to its turn in the conversation history. Vision-capable backends
+re-prefill image tokens at each turn that references them, matching `llama.cpp`'s
+`mtmd` defaults. There is no separate image-embedding cache in the planned initial implementation; image bytes
+remain in memory for as long as the `ConversationContext` references them.
 
 ### MessageRole
 
@@ -911,7 +1064,8 @@ Per-run controls for cooperative cancellation and resource-driven local abort.
 Rust SDK methods with options are available as model-level `run_with_options`,
 `run_with_context_options`, `run_streaming_with_options`, and
 `run_streaming_with_context_options`, plus pipeline-level `run_with_options`,
-`run_async_with_options`, and `Xybrid::run_pipeline_with_options`.
+`run_async_with_options`, `Xybrid::run_pipeline_with_options`, and
+`Xybrid::run_pipeline_streaming_with_options`.
 
 ```rust
 let token = CancellationToken::new();
@@ -937,6 +1091,25 @@ let result = model.run_streaming_with_options(&envelope, &options, |token| {
 layers and platform routing can restart on cloud where supported; local Rust
 streaming abort is cooperative and checked before every emitted token.
 
+`AbortSignal` is the shared policy enum. Rust currently supports
+`UserCancelled`, `MemoryPressureWarn`, `MemoryPressureCritical`, `ThermalHot`,
+and `ThermalCritical`; Flutter currently exposes the customer-facing fallback
+signals `memoryPressureCritical` and `thermalCritical`.
+
+Flutter exposes the customer opt-in surface as `RunOptions.cloudFallback(...)`
+plus `AbortPolicy.cloudFallback(...)`; plain `RunOptions()` stays neutral and
+does not opt into cloud retry. The Flutter FFI adapter maps that policy to the
+Rust SDK abort policy, including the selected memory/thermal stop signals,
+`fallbackToCloud`, and grace-token budget, and uses
+`runStreamingWithFallback(...)` for the continuous token stream.
+
+`cloudGatewayUrl` is an optional override for the Xybrid cloud gateway base URL.
+Customer builds accept HTTPS Xybrid gateway hosts with a `/v1` base path. Debug
+builds also accept localhost, private IP, and link-local gateways so apps can
+exercise fallback against the local platform stack. URLs with embedded
+credentials, query strings, fragments, unsupported schemes, or missing `/v1`
+are rejected before the cloud retry starts.
+
 Routing feedback is recorded inside the core orchestrator using low-cardinality
 resource buckets. The SDK keeps `correlation_id` as an opaque string for
 cross-binding compatibility; telemetry may include flat `routing_source`,
@@ -953,6 +1126,7 @@ cross-binding compatibility; telemetry may include flat `routing_source`,
 | `GenerationConfig` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `RunOptions` | ✅ | ✅ | planned | planned | planned |
 | `AbortPolicy` | ✅ | ✅ | planned | planned | planned |
+| `AbortSignal` | ✅ | ✅ | planned | planned | planned |
 | `CancellationToken` | ✅ | ✅ | planned | planned | planned |
 | `StreamToken` | ✅ | ✅ | — | — | ✅ |
 
